@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [2.15.0] - 2026-12-19
+- Split two notes into independent panes, side by side (⌘\) or stacked (⇧⌘\)
+- Cmd-click a sidebar note to open it in the other pane
+- Insert a template from the vault's Templates folder (⌥⌘I)
+
 ## [2.13.0] - 2026-05-04
 - Customize each vault folder's icon and tint color in the sidebar
 - Optional status bar shows live word and character counts
