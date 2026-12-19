@@ -2,250 +2,255 @@ import SwiftUI
 import AppKit
 import ClearlyCore
 
-/// Per-document scene root: hosts the editor / preview, find bar, jump-to-line
-/// bar, outline panel, and the floating bottom toolbar (mode picker / counts /
-/// copy / outline). One instance per `DocumentGroup` window.
+/// Per-document scene root: hosts one or two `DocumentPane`s. The primary
+/// pane is the `DocumentGroup` document; an optional split pane is a second
+/// file loaded beside or below it.
 struct ContentView: View {
     @Binding var document: MarkdownDocument
     let fileURL: URL?
 
-    @State private var viewMode: ViewMode
-    @StateObject private var outlineState = OutlineState()
-    @StateObject private var findState = FindState()
-    @StateObject private var jumpToLineState = JumpToLineState()
-    @StateObject private var statusBarState = StatusBarState()
+    @StateObject private var primaryModel: DocumentPaneModel
+    @StateObject private var secondaryModel: DocumentPaneModel
+    @StateObject private var split = SplitController()
+
+    @State private var focusedPane: EditorPaneID = .primary
+    @State private var primarySyncID: String = UUID().uuidString
+    @State private var secondarySyncID: String = UUID().uuidString
 
     @AppStorage("editorFontSize") private var fontSize: Double = 12
     @AppStorage("previewFontFamily") private var previewFontFamily: String = "sanFrancisco"
-    @AppStorage("contentWidth") private var contentWidth: String = "off"
-    @AppStorage("showLineNumbers") private var showLineNumbers: Bool = false
-    @AppStorage("alwaysShowBottomToolbar") private var alwaysShowBottomToolbar: Bool = false
-
-    @State private var isHoveringBottom: Bool = false
-
-    /// Stable per-window key for ScrollBridge / SelectionBridge. Re-keyed on
-    /// document URL change so two windows on different files don't collide.
-    @State private var positionSyncID: String = UUID().uuidString
 
     init(document: Binding<MarkdownDocument>, fileURL: URL?) {
         self._document = document
         self.fileURL = fileURL
-        // Never land a blank document in Preview — there'd be nothing to see
-        // and no obvious way to edit.
-        let raw = UserDefaults.standard.string(forKey: "defaultViewMode") ?? "edit"
-        let preferred = ViewMode(rawValue: raw) ?? .edit
-        let isBlank = document.wrappedValue.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        self._viewMode = State(initialValue: (preferred == .preview && isBlank) ? .edit : preferred)
+        let text = document.wrappedValue.text
+        _primaryModel = StateObject(wrappedValue: DocumentPaneModel(text: text))
+        _secondaryModel = StateObject(wrappedValue: DocumentPaneModel(text: ""))
     }
 
-    private var shouldShowBottomToolbar: Bool {
-        alwaysShowBottomToolbar || isHoveringBottom
+    private var activeModel: DocumentPaneModel {
+        (focusedPane == .secondary && split.isActive) ? secondaryModel : primaryModel
     }
 
-    private var contentWidthEm: CGFloat? {
-        switch contentWidth {
-        case "narrow": return 50
-        case "medium": return 65
-        case "wide": return 80
-        default: return nil
-        }
+    private var activeText: String {
+        (focusedPane == .secondary && split.isActive) ? (split.state?.text ?? "") : document.text
+    }
+
+    private var activeFileURL: URL? {
+        (focusedPane == .secondary && split.isActive) ? split.state?.fileURL : fileURL
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if findState.isVisible {
-                FindBarView(findState: findState)
-                Divider()
-            }
-            if jumpToLineState.isVisible {
-                JumpToLineBar(state: jumpToLineState)
-                Divider()
-            }
-
-            HStack(spacing: 0) {
-                mainPane
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .overlay(alignment: .bottom) {
-                        ZStack(alignment: .bottom) {
-                            BottomHoverTracker { hovering in
-                                withAnimation(.easeInOut(duration: 0.18)) {
-                                    isHoveringBottom = hovering
-                                }
-                            }
-                            .frame(height: 96)
-
-                            if shouldShowBottomToolbar {
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: Theme.backgroundColorSwiftUI.opacity(0), location: 0),
-                                        .init(color: Theme.backgroundColorSwiftUI.opacity(0.7), location: 0.55),
-                                        .init(color: Theme.backgroundColorSwiftUI, location: 1)
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                                .frame(height: 96)
-                                .allowsHitTesting(false)
-                                .transition(.opacity)
-
-                                BottomToolbar(
-                                    viewMode: $viewMode,
-                                    statusBarState: statusBarState,
-                                    outlineState: outlineState,
-                                    fileURL: fileURL,
-                                    documentText: { document.text }
-                                )
-                                .padding(.horizontal, 12)
-                                .padding(.bottom, 6)
-                                .transition(.opacity.combined(with: .move(edge: .bottom)))
-                            }
-                        }
-                    }
-
-                if outlineState.isVisible {
-                    OutlineView(outlineState: outlineState, isEditorVisible: viewMode == .edit)
-                        .frame(width: 240)
-                }
+        Group {
+            if let splitState = split.state {
+                splitStack(splitState)
+            } else {
+                primaryPane(showsHeader: false)
             }
         }
-        .frame(minWidth: 600, minHeight: 360)
+        .frame(
+            minWidth: split.isActive ? 900 : 600,
+            minHeight: split.state?.axis == .vertical ? 520 : 360
+        )
         .background(DocumentWindowSizer())
-        .focusedSceneValue(\.findState, findState)
-        .focusedSceneValue(\.outlineState, outlineState)
-        .focusedSceneValue(\.viewMode, $viewMode)
+        .background(WindowBinder { split.hostWindow = $0 })
+        .focusedSceneValue(\.findState, activeModel.findState)
+        .focusedSceneValue(\.outlineState, activeModel.outlineState)
+        .focusedSceneValue(\.viewMode, focusedViewModeBinding)
         .focusedSceneValue(\.exportPDFAction) { exportPDF() }
         .focusedSceneValue(\.exportRichTextAction) { exportRichText() }
         .focusedSceneValue(\.printDocumentAction) { printDocument() }
-        .onAppear {
-            outlineState.parseHeadings(from: document.text)
-            statusBarState.updateText(document.text)
-        }
-        .onChange(of: document.text) { _, newText in
-            outlineState.parseHeadings(from: newText)
-            statusBarState.updateText(newText)
-        }
+        .focusedSceneValue(\.splitActions, SplitActions(
+            isSplit: split.isActive,
+            open: { axis in openSplit(axis: axis) },
+            close: { closeSplit() }
+        ))
         .onChange(of: fileURL) { _, _ in
-            // Re-key bridges when the document is saved/renamed so a new
-            // file's scroll position doesn't inherit the old fraction.
-            positionSyncID = UUID().uuidString
+            primarySyncID = UUID().uuidString
         }
-        .watchExternalChanges(fileURL: fileURL, text: $document.text) { url in
-            // Sync SwiftUI's underlying NSDocument's fileModificationDate to
-            // the new on-disk mtime — without this, the next autosave detects
-            // a conflict and shows "could not be autosaved" dialog.
-            let target = url.standardizedFileURL
-            guard let doc = NSDocumentController.shared.documents.first(where: { $0.fileURL?.standardizedFileURL == target }) else { return }
-            if let mtime = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date {
-                doc.fileModificationDate = mtime
+        .onReceive(NotificationCenter.default.publisher(for: .paneDidActivate)) { note in
+            guard let id = note.userInfo?["positionSyncID"] as? String else { return }
+            if id == secondarySyncID, split.isActive {
+                focusedPane = .secondary
+            } else if id == primarySyncID {
+                focusedPane = .primary
             }
-            // The reload isn't a user edit: the new content is already on
-            // disk, so the window must not show the edited dot or prompt to
-            // save on close (#387). SwiftUI registers the binding write as a
-            // change during a later view update — next runloop turn when the
-            // app is frontmost, but deferred until activation when the change
-            // arrived while backgrounded (the common Terminal-then-switch-back
-            // case). Clear after both, guarded on the text still matching the
-            // reloaded disk content so real user edits are never wiped.
-            let appliedText = document.text
-            let clearIfUnchanged = {
-                if document.text == appliedText {
-                    doc.updateChangeCount(.changeCleared)
-                }
-            }
-            DispatchQueue.main.async(execute: clearIfUnchanged)
-            // A frontmost app has no activation pending, so keeping this
-            // observer would retain the document until a later app switch.
-            guard !NSApplication.shared.isActive else { return }
-            var token: NSObjectProtocol?
-            token = NotificationCenter.default.addObserver(
-                forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
-            ) { _ in
-                if let token { NotificationCenter.default.removeObserver(token) }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: clearIfUnchanged)
-            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            guard let window = note.object as? NSWindow, window === split.hostWindow else { return }
+            split.saveNow()
         }
     }
 
     @ViewBuilder
-    private var mainPane: some View {
-        ZStack {
-            EditorView(
-                text: $document.text,
-                fontSize: CGFloat(fontSize),
-                fileURL: fileURL,
-                mode: viewMode,
-                positionSyncID: positionSyncID,
-                findState: findState,
-                outlineState: outlineState,
-                extraBottomInset: BottomToolbar.pillHeight + 24,
-                showLineNumbers: showLineNumbers,
-                jumpToLineState: jumpToLineState,
-                statusBarState: statusBarState,
-                contentWidthEm: contentWidthEm
-            )
-            .opacity(viewMode == .edit ? 1 : 0)
-            .allowsHitTesting(viewMode == .edit)
-
-            PreviewView(
-                markdown: document.text,
-                fontSize: CGFloat(fontSize) + 4,
-                fontFamily: previewFontFamily,
-                mode: viewMode,
-                positionSyncID: positionSyncID,
-                fileURL: fileURL,
-                findState: findState,
-                outlineState: outlineState,
-                onTaskToggle: { line, checked in
-                    toggleTask(line: line, checked: checked)
-                },
-                contentWidthEm: contentWidthEm
-            )
-            .opacity(viewMode == .preview ? 1 : 0)
-            .allowsHitTesting(viewMode == .preview)
+    private func splitStack(_ splitState: SplitDocumentState) -> some View {
+        let primary = primaryPane(showsHeader: true)
+            .frame(minWidth: 280, minHeight: 200)
+        let secondary = secondaryPane(splitState)
+            .frame(minWidth: 280, minHeight: 200)
+        switch splitState.axis {
+        case .horizontal:
+            HSplitView {
+                primary
+                secondary
+            }
+        case .vertical:
+            VSplitView {
+                primary
+                secondary
+            }
         }
     }
 
-    /// Toggle the `[ ]` / `[x]` on the source line that produced this rendered
-    /// task. Called from the preview-side click handler.
-    private func toggleTask(line: Int, checked: Bool) {
-        let lines = document.text.components(separatedBy: "\n")
-        guard line > 0, line <= lines.count else { return }
-        let original = lines[line - 1]
-        let updated: String
-        if checked {
-            updated = original.replacingOccurrences(of: "[ ]", with: "[x]", options: [], range: original.range(of: "[ ]"))
-        } else {
-            updated = original.replacingOccurrences(of: "[x]", with: "[ ]", options: .caseInsensitive, range: original.range(of: "[x]", options: .caseInsensitive))
-        }
-        guard updated != original else { return }
-        var newLines = lines
-        newLines[line - 1] = updated
-        document.text = newLines.joined(separator: "\n")
+    private func primaryPane(showsHeader: Bool) -> some View {
+        DocumentPane(
+            text: $document.text,
+            fileURL: fileURL,
+            positionSyncID: primarySyncID,
+            model: primaryModel,
+            headerTitle: showsHeader ? (fileURL?.lastPathComponent ?? "Untitled") : nil,
+            isDirty: false,
+            onClose: nil,
+            onExternalApply: syncPrimaryDocumentMtime
+        )
     }
+
+    private func secondaryPane(_ splitState: SplitDocumentState) -> some View {
+        DocumentPane(
+            text: split.textBinding,
+            fileURL: splitState.fileURL,
+            positionSyncID: secondarySyncID,
+            model: secondaryModel,
+            headerTitle: splitState.fileURL.lastPathComponent,
+            isDirty: splitState.isDirty,
+            onClose: { closeSplit() },
+            onExternalApply: nil
+        )
+    }
+
+    private var focusedViewModeBinding: Binding<ViewMode> {
+        Binding(
+            get: { activeModel.viewMode },
+            set: { activeModel.viewMode = $0 }
+        )
+    }
+
+    // MARK: - Split
+
+    private func openSplit(axis: SplitAxis) {
+        if split.isActive {
+            split.setAxis(axis)
+            return
+        }
+
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.daringFireballMarkdown, .plainText]
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose a markdown file to open beside this one."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        let alreadyOpen = NSDocumentController.shared.documents.compactMap(\.fileURL)
+        do {
+            try SplitOpen.validate(secondary: url, primary: fileURL, alreadyOpen: alreadyOpen)
+        } catch SplitOpenError.sameAsPrimary {
+            presentAlert("This file is already open in this window.")
+            return
+        } catch SplitOpenError.alreadyOpen {
+            presentAlert("That file is already open in another window.")
+            return
+        } catch {
+            return
+        }
+
+        do {
+            let data = try Data(contentsOf: url)
+            let text = String(decoding: data, as: UTF8.self)
+            split.open(url: url, text: text, axis: axis)
+            secondarySyncID = UUID().uuidString
+            secondaryModel.viewMode = DocumentPaneModel(text: text).viewMode
+            focusedPane = .secondary
+        } catch {
+            presentAlert("Couldn't open \(url.lastPathComponent).")
+        }
+    }
+
+    private func closeSplit() {
+        split.close()
+        focusedPane = .primary
+        secondaryModel.findState.dismiss()
+        secondaryModel.jumpToLineState.dismiss()
+    }
+
+    private func presentAlert(_ message: String) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.runModal()
+    }
+
+    private func syncPrimaryDocumentMtime(url: URL) {
+        let target = url.standardizedFileURL
+        guard let doc = NSDocumentController.shared.documents.first(where: { $0.fileURL?.standardizedFileURL == target }) else { return }
+        if let mtime = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date {
+            doc.fileModificationDate = mtime
+        }
+        let appliedText = document.text
+        let clearIfUnchanged = {
+            if document.text == appliedText {
+                doc.updateChangeCount(.changeCleared)
+            }
+        }
+        DispatchQueue.main.async(execute: clearIfUnchanged)
+        guard !NSApplication.shared.isActive else { return }
+        var token: NSObjectProtocol?
+        token = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { _ in
+            if let token { NotificationCenter.default.removeObserver(token) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: clearIfUnchanged)
+        }
+    }
+
+    // MARK: - Export
 
     private func exportPDF() {
         PDFExporter().exportPDF(
-            markdown: document.text,
+            markdown: activeText,
             fontSize: CGFloat(fontSize),
             fontFamily: previewFontFamily,
-            fileURL: fileURL
+            fileURL: activeFileURL
         )
     }
 
     private func exportRichText() {
-        DocumentExporter.exportRichText(markdown: document.text, sourceURL: fileURL)
+        DocumentExporter.exportRichText(markdown: activeText, sourceURL: activeFileURL)
     }
 
     private func printDocument() {
         PDFExporter().printHTML(
-            markdown: document.text,
+            markdown: activeText,
             fontSize: CGFloat(fontSize),
             fontFamily: previewFontFamily,
-            fileURL: fileURL
+            fileURL: activeFileURL
         )
     }
 }
 
+// MARK: - Window handle
+
+private struct WindowBinder: NSViewRepresentable {
+    var onWindow: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { onWindow(view.window) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { onWindow(nsView.window) }
+    }
+}
 
 // MARK: - Document window size memory
 

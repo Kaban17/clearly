@@ -481,6 +481,7 @@ struct ClearlyApp: App {
             }
             CommandGroup(after: .toolbar) {
                 ViewModeCommands()
+                SplitEditorCommands()
                 OutlineToggleCommand()
                 LineNumbersToggleCommand()
                 BottomToolbarVisibilityCommand()
@@ -643,6 +644,16 @@ private struct PrintDocumentActionKey: FocusedValueKey {
     typealias Value = () -> Void
 }
 
+struct SplitActions {
+    var isSplit: Bool
+    var open: (SplitAxis) -> Void
+    var close: () -> Void
+}
+
+private struct SplitActionsKey: FocusedValueKey {
+    typealias Value = SplitActions
+}
+
 extension FocusedValues {
     var findState: FindState? {
         get { self[FindStateKey.self] }
@@ -667,6 +678,10 @@ extension FocusedValues {
     var printDocumentAction: (() -> Void)? {
         get { self[PrintDocumentActionKey.self] }
         set { self[PrintDocumentActionKey.self] = newValue }
+    }
+    var splitActions: SplitActions? {
+        get { self[SplitActionsKey.self] }
+        set { self[SplitActionsKey.self] = newValue }
     }
 }
 
@@ -753,6 +768,29 @@ struct LineNumbersToggleCommand: View {
                 systemImage: "number"
             )
         }
+    }
+}
+
+struct SplitEditorCommands: View {
+    @FocusedValue(\.splitActions) var actions
+
+    var body: some View {
+        Button("Split Right") {
+            actions?.open(.horizontal)
+        }
+        .keyboardShortcut("\\", modifiers: .command)
+        .disabled(actions == nil)
+
+        Button("Split Down") {
+            actions?.open(.vertical)
+        }
+        .keyboardShortcut("\\", modifiers: [.command, .shift])
+        .disabled(actions == nil)
+
+        Button("Close Split") {
+            actions?.close()
+        }
+        .disabled(actions?.isSplit != true)
     }
 }
 

@@ -56,6 +56,20 @@ class PersistentTextCheckingTextView: NSTextView {
 final class ClearlyTextView: PersistentTextCheckingTextView {
     var documentURL: URL?
     var onShowFind: (() -> Void)?
+    var positionSyncID: String = ""
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok {
+            ActiveEditor.shared.textView = self
+            NotificationCenter.default.post(
+                name: .paneDidActivate,
+                object: self,
+                userInfo: ["positionSyncID": positionSyncID]
+            )
+        }
+        return ok
+    }
 
     // MARK: - Cursor
 

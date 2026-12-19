@@ -9,6 +9,18 @@ extension Notification.Name {
     static let flushEditorBuffer = Notification.Name("ClearlyFlushEditorBuffer")
     static let highlightTextInEditor = Notification.Name("ClearlyHighlightTextInEditor")
     static let highlightTextInPreview = Notification.Name("ClearlyHighlightTextInPreview")
+    /// Posted when an editor or preview pane becomes the user's target.
+    /// `userInfo["positionSyncID"]` identifies the pane.
+    static let paneDidActivate = Notification.Name("ClearlyPaneDidActivate")
+}
+
+extension Notification {
+    /// Notifications that include `positionSyncID` only apply to that pane.
+    /// Older posters omit the key and still reach every pane.
+    func isForPane(_ positionSyncID: String) -> Bool {
+        guard let id = userInfo?["positionSyncID"] as? String else { return true }
+        return id == positionSyncID
+    }
 }
 
 /// Holds a weak reference to the currently focused `ClearlyTextView`.

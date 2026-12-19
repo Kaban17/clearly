@@ -8,8 +8,14 @@ import Combine
 /// This intercepts mouseDown in the top strip and calls `performDrag` instead.
 private final class DraggableWKWebView: WKWebView {
     static let dragHeight: CGFloat = 28
+    var positionSyncID: String = ""
 
     override func mouseDown(with event: NSEvent) {
+        NotificationCenter.default.post(
+            name: .paneDidActivate,
+            object: self,
+            userInfo: ["positionSyncID": positionSyncID]
+        )
         let local = convert(event.locationInWindow, from: nil)
         // WKWebView is flipped (y=0 at top)
         if local.y <= Self.dragHeight {
@@ -90,6 +96,7 @@ struct PreviewView: NSViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.underPageBackgroundColor = Theme.backgroundColor
         webView.alphaValue = 0 // hidden until content loads
+        webView.positionSyncID = positionSyncID
         context.coordinator.fileURL = fileURL
         context.coordinator.positionSyncID = positionSyncID
         context.coordinator.findState = findState
@@ -130,6 +137,9 @@ struct PreviewView: NSViewRepresentable {
         webView.underPageBackgroundColor = Theme.backgroundColor
         context.coordinator.fileURL = fileURL
         context.coordinator.positionSyncID = positionSyncID
+        if let webView = webView as? DraggableWKWebView {
+            webView.positionSyncID = positionSyncID
+        }
 
         // Detect mode change: restore scroll position when becoming visible
         if mode == .preview && context.coordinator.lastMode != .preview {
@@ -471,14 +481,16 @@ struct PreviewView: NSViewRepresentable {
         }
 
         @objc func handleScrollToLine(_ notification: Notification) {
-            guard let line = notification.userInfo?["line"] as? Int, line > 0 else { return }
+            guard notification.isForPane(positionSyncID),
+                  let line = notification.userInfo?["line"] as? Int, line > 0 else { return }
             pendingScrollLine = line
             guard !isLoadingContent else { return }
             scrollToPendingLine()
         }
 
         @objc func handleHighlightText(_ notification: Notification) {
-            guard let searchText = notification.userInfo?["text"] as? String,
+            guard notification.isForPane(positionSyncID),
+                  let searchText = notification.userInfo?["text"] as? String,
                   !searchText.isEmpty else { return }
             pendingHighlightText = searchText
             guard !isLoadingContent, let webView else { return }

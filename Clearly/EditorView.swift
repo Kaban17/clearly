@@ -111,6 +111,7 @@ struct EditorView: NSViewRepresentable {
         // Insertion point color
         textView.insertionPointColor = Theme.textColor
         textView.documentURL = fileURL
+        textView.positionSyncID = positionSyncID
 
         // Set initial text BEFORE attaching the text view delegate.
         // This avoids triggering textDidChange during makeNSView —
@@ -226,6 +227,8 @@ struct EditorView: NSViewRepresentable {
 
         // Keep coordinator's parent fresh so the binding never goes stale
         context.coordinator.parent = self
+        textView.positionSyncID = positionSyncID
+        textView.documentURL = fileURL
 
         if mode == .edit {
             context.coordinator.bindEditorIntegrations(findState: findState, outlineState: outlineState)
@@ -467,7 +470,8 @@ struct EditorView: NSViewRepresentable {
         }
 
         @objc func handleHighlightText(_ notification: Notification) {
-            guard let searchText = notification.userInfo?["text"] as? String,
+            guard notification.isForPane(parent.positionSyncID),
+                  let searchText = notification.userInfo?["text"] as? String,
                   !searchText.isEmpty,
                   let textView else { return }
             let nsText = textView.string as NSString
