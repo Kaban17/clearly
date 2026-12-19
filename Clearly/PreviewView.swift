@@ -8,8 +8,10 @@ import Combine
 /// This intercepts mouseDown in the top strip and calls `performDrag` instead.
 private final class DraggableWKWebView: WKWebView {
     static let dragHeight: CGFloat = 28
+    var onActivate: (() -> Void)?
 
     override func mouseDown(with event: NSEvent) {
+        onActivate?()
         let local = convert(event.locationInWindow, from: nil)
         // WKWebView is flipped (y=0 at top)
         if local.y <= Self.dragHeight {
@@ -36,6 +38,8 @@ struct PreviewView: NSViewRepresentable {
     var wikiFileNames: Set<String>?
     var contentWidthEm: CGFloat? = nil
     var extraTopInset: CGFloat = 0
+    var claimsFocus: Bool = true
+    var onActivate: (() -> Void)? = nil
     @AppStorage("hideFrontmatterInPreview") private var hideFrontmatterInPreview = false
     @Environment(\.colorScheme) private var colorScheme
 
@@ -72,8 +76,10 @@ struct PreviewView: NSViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.underPageBackgroundColor = Theme.backgroundColor
         webView.alphaValue = 0 // hidden until content loads
+        webView.onActivate = onActivate
         context.coordinator.fileURL = fileURL
         context.coordinator.positionSyncID = positionSyncID
+        context.coordinator.claimsFocus = claimsFocus
         context.coordinator.findState = findState
         context.coordinator.outlineState = outlineState
         context.coordinator.onTaskToggle = onTaskToggle
@@ -113,8 +119,10 @@ struct PreviewView: NSViewRepresentable {
     func updateNSView(_ webView: WKWebView, context: Context) {
         webView.isHidden = mode != .preview
         webView.underPageBackgroundColor = Theme.backgroundColor
+        (webView as? DraggableWKWebView)?.onActivate = onActivate
         context.coordinator.fileURL = fileURL
         context.coordinator.positionSyncID = positionSyncID
+        context.coordinator.claimsFocus = claimsFocus
 
         // Detect mode change: restore scroll position when becoming visible
         if mode == .preview && context.coordinator.lastMode != .preview {
@@ -375,6 +383,7 @@ struct PreviewView: NSViewRepresentable {
         var didInitialLoad = false
         var fileURL: URL?
         var positionSyncID = ""
+        var claimsFocus = true
         var findState: FindState?
         var outlineState: OutlineState?
         var onTaskToggle: ((Int, Bool) -> Void)?
@@ -489,6 +498,7 @@ struct PreviewView: NSViewRepresentable {
         }
 
         @objc func handleScrollToLine(_ notification: Notification) {
+            guard claimsFocus else { return }
             guard let line = notification.userInfo?["line"] as? Int, line > 0 else { return }
             pendingScrollLine = line
             guard !isLoadingContent else { return }
@@ -496,6 +506,7 @@ struct PreviewView: NSViewRepresentable {
         }
 
         @objc func handleHighlightText(_ notification: Notification) {
+            guard claimsFocus else { return }
             guard let searchText = notification.userInfo?["text"] as? String,
                   !searchText.isEmpty else { return }
             pendingHighlightText = searchText

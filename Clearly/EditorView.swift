@@ -18,6 +18,9 @@ struct EditorView: NSViewRepresentable {
     var statusBarState: StatusBarState?
     var needsTrafficLightClearance: Bool = false
     var contentWidthEm: CGFloat? = nil
+    var documentID: UUID? = nil
+    var claimsFocus: Bool = true
+    var onActivate: (() -> Void)? = nil
     @Environment(\.colorScheme) private var colorScheme
 
     private static func computeHorizontalInset(
@@ -108,6 +111,9 @@ struct EditorView: NSViewRepresentable {
             let ws = WorkspaceManager.shared
             _ = ws.saveCurrentFile()
             return ws.currentFileURL
+        }
+        textView.onActivate = {
+            context.coordinator.parent.onActivate?()
         }
         scrollView.documentView = textView
 
@@ -221,7 +227,11 @@ struct EditorView: NSViewRepresentable {
         // Keep coordinator's parent fresh so the binding never goes stale
         context.coordinator.parent = self
 
-        if mode == .edit {
+        textView.onActivate = { [coordinator = context.coordinator] in
+            coordinator.parent.onActivate?()
+        }
+
+        if mode == .edit && claimsFocus {
             context.coordinator.bindEditorIntegrations(findState: findState, outlineState: outlineState)
         }
 
@@ -259,7 +269,8 @@ struct EditorView: NSViewRepresentable {
             context.coordinator.cancelPendingBindingUpdate()
         }
 
-        if mode == .edit && (context.coordinator.lastMode != .edit || didChangeDocument) {
+        let becameFocused = claimsFocus && !context.coordinator.lastClaimsFocus
+        if mode == .edit && claimsFocus && (context.coordinator.lastMode != .edit || didChangeDocument || becameFocused) {
             findState?.activeMode = .edit
             let fraction = ScrollBridge.fraction(for: positionSyncID)
             let docHeight = scrollView.documentView?.frame.height ?? 1
@@ -275,6 +286,7 @@ struct EditorView: NSViewRepresentable {
             }
         }
         context.coordinator.lastMode = mode
+        context.coordinator.lastClaimsFocus = claimsFocus
 
         context.coordinator.updateCount += 1
         let count = context.coordinator.updateCount
@@ -367,6 +379,7 @@ struct EditorView: NSViewRepresentable {
         weak var textView: ClearlyTextView?
         weak var gutterView: LineNumberGutterView?
         var lastMode: ViewMode?
+        var lastClaimsFocus = false
         var lastPositionSyncID: String?
         var findState: FindState?
         var outlineState: OutlineState?
@@ -440,6 +453,7 @@ struct EditorView: NSViewRepresentable {
         }
 
         @objc func handleScrollToLine(_ notification: Notification) {
+            guard parent.claimsFocus else { return }
             guard let line = notification.userInfo?["line"] as? Int,
                   let textView,
                   line > 0 else { return }
@@ -462,6 +476,7 @@ struct EditorView: NSViewRepresentable {
         }
 
         @objc func handlePrependTemplate(_ notification: Notification) {
+            guard parent.claimsFocus else { return }
             guard let prefix = notification.userInfo?["text"] as? String,
                   !prefix.isEmpty,
                   let textView,
@@ -470,6 +485,7 @@ struct EditorView: NSViewRepresentable {
         }
 
         @objc func handleHighlightText(_ notification: Notification) {
+            guard parent.claimsFocus else { return }
             guard let searchText = notification.userInfo?["text"] as? String,
                   !searchText.isEmpty,
                   let textView else { return }
@@ -495,6 +511,14 @@ struct EditorView: NSViewRepresentable {
         }
 
         @objc func flushEditorBuffer(_ notification: Notification) {
+            if let id = notification.userInfo?["documentID"] as? UUID,
+               let documentID = parent.documentID,
+               id != documentID {
+                return
+            }
+            if notification.userInfo?["documentID"] == nil, !parent.claimsFocus {
+                return
+            }
             guard let textView else { return }
             commitTextViewContents(textView)
         }
@@ -721,7 +745,7 @@ struct EditorView: NSViewRepresentable {
 
         private func commitTextViewContents(_ textView: NSTextView) {
             parent.text = textView.string
-            WorkspaceManager.shared.contentDidChange()
+            WorkspaceManager.shared.contentDidChange(documentID: parent.documentID)
         }
 
         // MARK: - Wiki-Link Auto-Complete

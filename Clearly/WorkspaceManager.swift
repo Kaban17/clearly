@@ -1,6 +1,7 @@
 import Foundation
 import ClearlyCore
 import AppKit
+import SwiftUI
 import CoreServices
 import UniformTypeIdentifiers
 
@@ -146,6 +147,9 @@ final class WorkspaceManager {
     var openDocuments: [OpenDocument] = []
     var activeDocumentID: UUID?
     var hoveredTabID: UUID?
+    /// Two-file split in the detail column. Nil when a single pane is showing.
+    var splitLayout: SplitLayout?
+    var isSplit: Bool { splitLayout != nil }
     /// Monotonically increasing counter, incremented on every document switch.
     /// Passed to JS via mount/setDocument and echoed back in docChanged so Swift
     /// can reject messages that were queued by a previous document's session.
@@ -524,13 +528,32 @@ final class WorkspaceManager {
     func switchToDocument(_ id: UUID) -> Bool {
         guard id != activeDocumentID else { return true }
         guard openDocuments.contains(where: { $0.id == id }) else { return false }
+
+        if let layout = splitLayout, layout.contains(id) {
+            snapshotActiveDocument()
+            activeDocumentID = id
+            restoreActiveDocument()
+            return true
+        }
+
         guard confirmNavigationAwayFromActiveDoc() else { return false }
         // Helper may have removed the previously-active untitled tab on Discard;
         // the target id is unrelated and still resolves correctly.
         guard openDocuments.contains(where: { $0.id == id }) else { return false }
+        replaceFocusedSplitSlot(with: id)
         activeDocumentID = id
         restoreActiveDocument()
         return true
+    }
+
+    /// Focus a document that is already open without the navigation-away prompt.
+    /// Used when clicking the other split pane.
+    func focusDocument(_ id: UUID) {
+        guard id != activeDocumentID else { return }
+        guard openDocuments.contains(where: { $0.id == id }) else { return }
+        snapshotActiveDocument()
+        activeDocumentID = id
+        restoreActiveDocument()
     }
 
     @discardableResult
@@ -578,7 +601,7 @@ final class WorkspaceManager {
 
     @discardableResult
     func prepareForAppTermination() -> Bool {
-        snapshotActiveDocument()
+        snapshotVisibleDocuments()
         guard saveFileBacked() else { return false }
 
         for docID in openDocuments.map(\.id) {
@@ -617,7 +640,7 @@ final class WorkspaceManager {
 
     @discardableResult
     func prepareForWindowClose() -> Bool {
-        snapshotActiveDocument()
+        snapshotVisibleDocuments()
         guard saveFileBacked() else { return false }
 
         let docIDs = openDocuments.map(\.id)
@@ -812,18 +835,187 @@ final class WorkspaceManager {
         return true
     }
 
+    // MARK: - Split panes
+
+    func presentSplit(axis: SplitAxis) {
+        if var layout = splitLayout {
+            layout.axis = axis
+            splitLayout = layout
+            return
+        }
+        guard let active = activeDocumentID else { return }
+        if let other = openDocuments.first(where: { $0.id != active }) {
+            _ = beginSplit(with: other.id, axis: axis)
+            return
+        }
+        showSplitFilePanel(axis: axis)
+    }
+
+    func closeSplit() {
+        splitLayout = nil
+    }
+
+    /// Open `url` in the unfocused pane, creating a split if needed.
+    /// Refuses when `url` is already the focused document.
+    @discardableResult
+    func openFileInOtherPane(at url: URL, axis: SplitAxis = .horizontal) -> Bool {
+        if currentFileURL == url { return false }
+
+        if let existing = openDocuments.first(where: { $0.fileURL == url }) {
+            if let layout = splitLayout, layout.contains(existing.id) {
+                snapshotActiveDocument()
+                activeDocumentID = existing.id
+                restoreActiveDocument()
+                return true
+            }
+            if splitLayout == nil {
+                return beginSplit(with: existing.id, axis: axis)
+            }
+            return placeInOtherPane(existing.id)
+        }
+
+        guard Limits.isOpenableSize(url) else {
+            DiagnosticLog.log("Refusing to open oversized file: \(url.lastPathComponent)")
+            presentFileTooLargeAlert(for: url)
+            return false
+        }
+
+        guard let data = try? Data(contentsOf: url),
+              let text = String(data: data, encoding: .utf8) else {
+            DiagnosticLog.log("Failed to read file: \(url.lastPathComponent)")
+            return false
+        }
+
+        let doc = OpenDocument(
+            id: UUID(),
+            fileURL: url,
+            text: text,
+            lastSavedText: text,
+            untitledNumber: nil,
+            viewMode: WorkspaceManager.defaultViewModeForOpenedFile
+        )
+        openDocuments.append(doc)
+        addToRecents(url)
+        persistLastOpenFile(url)
+
+        if splitLayout == nil {
+            return beginSplit(with: doc.id, axis: axis)
+        }
+        return placeInOtherPane(doc.id)
+    }
+
+    @discardableResult
+    private func beginSplit(with companionID: UUID, axis: SplitAxis) -> Bool {
+        guard let active = activeDocumentID else { return false }
+        snapshotActiveDocument()
+        do {
+            splitLayout = try SplitLayout(axis: axis, leadingID: active, trailingID: companionID)
+        } catch {
+            return false
+        }
+        activeDocumentID = companionID
+        restoreActiveDocument()
+        presentMainWindow()
+        return true
+    }
+
+    @discardableResult
+    private func placeInOtherPane(_ id: UUID) -> Bool {
+        guard let layout = splitLayout, let active = activeDocumentID else { return false }
+        guard let other = layout.otherID(than: active) else { return false }
+        switch layout.replacing(other, with: id) {
+        case .success(let next):
+            snapshotActiveDocument()
+            splitLayout = next
+            activeDocumentID = id
+            restoreActiveDocument()
+            presentMainWindow()
+            return true
+        case .failure:
+            return false
+        }
+    }
+
+    private func replaceFocusedSplitSlot(with id: UUID) {
+        guard let layout = splitLayout, let active = activeDocumentID else { return }
+        if case .success(let next) = layout.replacing(active, with: id) {
+            splitLayout = next
+        }
+    }
+
+    private func showSplitFilePanel(axis: SplitAxis) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.daringFireballMarkdown, .plainText, .text]
+        panel.message = "Choose a note to open in the other pane"
+        panel.prompt = "Open"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        _ = openFileInOtherPane(at: url, axis: axis)
+    }
+
+    func documentTextBinding(for id: UUID) -> Binding<String> {
+        Binding(
+            get: { [weak self] in
+                guard let self else { return "" }
+                if id == self.activeDocumentID { return self.currentFileText }
+                return self.openDocuments.first(where: { $0.id == id })?.text ?? ""
+            },
+            set: { [weak self] newValue in
+                guard let self else { return }
+                if let idx = self.openDocuments.firstIndex(where: { $0.id == id }) {
+                    self.openDocuments[idx].text = newValue
+                }
+                if id == self.activeDocumentID {
+                    self.currentFileText = newValue
+                }
+            }
+        )
+    }
+
+    func toggleTask(at line: Int, checked: Bool, documentID: UUID? = nil) {
+        let id = documentID ?? activeDocumentID
+        guard let id, let idx = openDocuments.firstIndex(where: { $0.id == id }) else { return }
+        let source = (id == activeDocumentID) ? currentFileText : openDocuments[idx].text
+        var lines = source.components(separatedBy: "\n")
+        let lineIndex = line - 1
+        guard lineIndex >= 0, lineIndex < lines.count else { return }
+        if checked {
+            lines[lineIndex] = lines[lineIndex]
+                .replacingOccurrences(of: "- [ ]", with: "- [x]")
+                .replacingOccurrences(of: "* [ ]", with: "* [x]")
+                .replacingOccurrences(of: "+ [ ]", with: "+ [x]")
+        } else {
+            lines[lineIndex] = lines[lineIndex]
+                .replacingOccurrences(of: "- [x]", with: "- [ ]")
+                .replacingOccurrences(of: "- [X]", with: "- [ ]")
+                .replacingOccurrences(of: "* [x]", with: "* [ ]")
+                .replacingOccurrences(of: "* [X]", with: "* [ ]")
+                .replacingOccurrences(of: "+ [x]", with: "+ [ ]")
+                .replacingOccurrences(of: "+ [X]", with: "+ [ ]")
+        }
+        let newText = lines.joined(separator: "\n")
+        openDocuments[idx].text = newText
+        if id == activeDocumentID {
+            currentFileText = newText
+        }
+        if openDocuments[idx].isDirty, openDocuments[idx].fileURL != nil {
+            scheduleAutoSave()
+        }
+    }
+
     // MARK: - Text Changes
 
-    /// Called when the editor binding updates currentFileText.
-    /// Does NOT set currentFileText — the binding already did that.
-    func contentDidChange() {
-        // Sync text to the active doc — this is what `isDirty` (computed)
-        // will read on its next access.
-        if let idx = activeDocumentIndex {
+    /// Called when the editor binding updates a document's text.
+    /// Does NOT set `currentFileText` — the binding already did that for the active doc.
+    func contentDidChange(documentID: UUID? = nil) {
+        let id = documentID ?? activeDocumentID
+        guard let id, let idx = openDocuments.firstIndex(where: { $0.id == id }) else { return }
+        if id == activeDocumentID {
             openDocuments[idx].text = currentFileText
         }
-        // Only auto-save file-backed documents
-        if isDirty, currentFileURL != nil {
+        if openDocuments[idx].isDirty, openDocuments[idx].fileURL != nil {
             scheduleAutoSave()
         }
     }
@@ -1040,11 +1232,18 @@ final class WorkspaceManager {
         autoSaveWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             DispatchQueue.main.async {
-                self?.saveCurrentFile()
+                self?.saveDirtyFileBackedDocuments()
             }
         }
         autoSaveWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
+    }
+
+    private func saveDirtyFileBackedDocuments() {
+        snapshotVisibleDocuments()
+        for idx in openDocuments.indices where openDocuments[idx].fileURL != nil && openDocuments[idx].isDirty {
+            _ = saveDocument(at: idx, treatCancelAsFailure: false)
+        }
     }
 
     private static func replacingFirstUnlinkedMention(
@@ -2493,6 +2692,10 @@ final class WorkspaceManager {
     private func removeDocument(_ id: UUID) {
         guard let idx = openDocuments.firstIndex(where: { $0.id == id }) else { return }
         let wasCurrent = (id == activeDocumentID)
+        let splitSurvivor = splitLayout?.survivor(afterClosing: id)
+        if splitLayout?.contains(id) == true {
+            splitLayout = nil
+        }
 
         if wasCurrent {
             autoSaveWork?.cancel()
@@ -2508,6 +2711,9 @@ final class WorkspaceManager {
                 WYSIWYGSession.update(documentID: nil, epoch: documentEpoch)
                 currentFileURL = nil
                 currentFileText = ""
+            } else if let splitSurvivor, openDocuments.contains(where: { $0.id == splitSurvivor }) {
+                activeDocumentID = splitSurvivor
+                restoreActiveDocument()
             } else {
                 let nextIndex = min(idx, openDocuments.count - 1)
                 activeDocumentID = openDocuments[nextIndex].id
@@ -2535,19 +2741,42 @@ final class WorkspaceManager {
     /// stays untouched — it's owned by save/load paths, not the live editor.
     private func snapshotActiveDocument() {
         guard let idx = activeDocumentIndex else { return }
-        flushActiveEditorBuffer()
+        flushEditorBuffer(documentID: openDocuments[idx].id)
         openDocuments[idx].text = currentFileText
         openDocuments[idx].viewMode = currentViewMode
     }
 
-    private func flushActiveEditorBuffer() {
+    private func snapshotVisibleDocuments() {
+        if let layout = splitLayout {
+            flushEditorBuffer(documentID: layout.leadingID)
+            flushEditorBuffer(documentID: layout.trailingID)
+            if let idx = activeDocumentIndex {
+                openDocuments[idx].text = currentFileText
+                openDocuments[idx].viewMode = currentViewMode
+            }
+        } else {
+            snapshotActiveDocument()
+        }
+    }
+
+    private func flushEditorBuffer(documentID: UUID) {
         let flush = {
-            NotificationCenter.default.post(name: .flushEditorBuffer, object: nil)
+            NotificationCenter.default.post(
+                name: .flushEditorBuffer,
+                object: nil,
+                userInfo: ["documentID": documentID]
+            )
         }
         if Thread.isMainThread {
             flush()
         } else {
             DispatchQueue.main.sync(execute: flush)
+        }
+    }
+
+    private func flushActiveEditorBuffer() {
+        if let id = activeDocumentID {
+            flushEditorBuffer(documentID: id)
         }
     }
 
@@ -2573,8 +2802,14 @@ final class WorkspaceManager {
 
     /// Set the given document as active and sync stored properties.
     private func activateDocument(_ doc: OpenDocument) {
+        let previous = activeDocumentID
         documentEpoch += 1
         WYSIWYGSession.update(documentID: doc.id, epoch: documentEpoch)
+        if let previous, var layout = splitLayout, layout.contains(previous), !layout.contains(doc.id) {
+            if case .success(let next) = layout.replacing(previous, with: doc.id) {
+                splitLayout = next
+            }
+        }
         activeDocumentID = doc.id
         currentFileURL = doc.fileURL
         currentFileText = doc.text
@@ -2586,7 +2821,7 @@ final class WorkspaceManager {
     }
 
     func persistDocumentSession() {
-        snapshotActiveDocument()
+        snapshotVisibleDocuments()
 
         let documents = openDocuments.compactMap(persistedDocumentState(for:))
         guard !documents.isEmpty else {

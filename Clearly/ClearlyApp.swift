@@ -1108,6 +1108,25 @@ struct ClearlyApp: App {
                 // Toggle Sidebar, Editor/Preview, and Toggle Outline
                 // are handled via AppKit menu injection in AppDelegate
 
+                Button("Split Right") {
+                    workspace.presentSplit(axis: .horizontal)
+                }
+                .keyboardShortcut("\\", modifiers: .command)
+                .disabled(workspace.activeDocumentID == nil)
+
+                Button("Split Down") {
+                    workspace.presentSplit(axis: .vertical)
+                }
+                .keyboardShortcut("\\", modifiers: [.command, .shift])
+                .disabled(workspace.activeDocumentID == nil)
+
+                Button("Close Split") {
+                    workspace.closeSplit()
+                }
+                .disabled(!workspace.isSplit)
+
+                Divider()
+
                 Button(workspace.showHiddenFiles ? "Hide Hidden Files" : "Show Hidden Files") {
                     workspace.toggleShowHiddenFiles()
                 }

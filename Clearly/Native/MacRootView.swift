@@ -10,7 +10,6 @@ struct MacRootView: View {
     @Bindable var workspace: WorkspaceManager
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var selectedFileURL: URL? = nil
-    @State private var positionSyncID: String = UUID().uuidString
     @State private var showFormatPopover = false
     @State private var lastSidebarClickModifiers: NSEvent.ModifierFlags = []
     @State private var lastSidebarClickTime: Date? = nil
@@ -52,7 +51,6 @@ struct MacRootView: View {
                     jumpToLineState: jumpToLineState,
                     statusBarState: statusBarState,
                     vaultChat: vaultChat,
-                    positionSyncID: $positionSyncID,
                     showFormatPopover: $showFormatPopover
                 )
             }
@@ -85,7 +83,7 @@ struct MacRootView: View {
             // See issue #327.
             DispatchQueue.main.async {
                 let succeeded = isCmdClick
-                    ? workspace.openFileInNewTab(at: url)
+                    ? workspace.openFileInOtherPane(at: url)
                     : workspace.openFile(at: url)
                 if !succeeded {
                     // User cancelled (or modal failed). Revert the sidebar

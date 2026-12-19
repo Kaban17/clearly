@@ -182,17 +182,13 @@ struct MacDetailColumn: View {
     @ObservedObject var jumpToLineState: JumpToLineState
     @ObservedObject var statusBarState: StatusBarState
     @Bindable var vaultChat: VaultChatState
-    @Binding var positionSyncID: String
     @Binding var showFormatPopover: Bool
 
     @StateObject private var fileWatcher = FileWatcher()
     @State private var isFullscreen = false
     @State private var pendingWikiNavigation: PendingWikiNavigation?
 
-    @AppStorage("editorFontSize") private var fontSize: Double = 16
-    @AppStorage("previewFontFamily") private var previewFontFamily: String = "sanFrancisco"
     @AppStorage(WYSIWYGExperiment.userDefaultsKey) private var wysiwygExperimentEnabled: Bool = false
-    @AppStorage("contentWidth") private var contentWidth: String = "default"
     @AppStorage("showLineNumbers") private var showLineNumbers: Bool = false
 
     var body: some View {
@@ -204,7 +200,7 @@ struct MacDetailColumn: View {
                     editorPreviewStack
                 }
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if outlineState.isVisible {
                 OutlineView(
@@ -269,7 +265,6 @@ struct MacDetailColumn: View {
             }
         }
         .onChange(of: workspace.activeDocumentID) { _, _ in
-            positionSyncID = UUID().uuidString
             findState.dismiss()
             jumpToLineState.dismiss()
             normalizeViewModeForExperiment()
@@ -291,7 +286,8 @@ struct MacDetailColumn: View {
                 jumpToLineState.dismiss()
             }
             guard oldMode != newMode,
-                  let text = SelectionBridge.selection(for: positionSyncID) else { return }
+                  let syncID = workspace.activeDocumentID?.uuidString,
+                  let text = SelectionBridge.selection(for: syncID) else { return }
             if oldMode == .edit && newMode == .preview {
                 NotificationCenter.default.post(name: .highlightTextInPreview, object: nil, userInfo: ["text": text])
             } else if oldMode == .preview && newMode == .edit {
@@ -367,12 +363,6 @@ struct MacDetailColumn: View {
 
     private var editorPreviewStack: some View {
         VStack(spacing: 0) {
-            if let outcome = workspace.currentConflictOutcome {
-                ConflictBannerView(outcome: outcome) {
-                    NSWorkspace.shared.activateFileViewerSelecting([outcome.siblingURL])
-                }
-            }
-
             if findState.isVisible {
                 FindBarView(findState: findState)
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -385,18 +375,8 @@ struct MacDetailColumn: View {
                 Divider()
             }
 
-            ZStack {
-                editorPane
-                    .opacity(workspace.currentViewMode == .edit ? 1 : 0)
-                    .allowsHitTesting(workspace.currentViewMode == .edit)
-                previewPane
-                    .opacity(workspace.currentViewMode == .preview ? 1 : 0)
-                    .allowsHitTesting(workspace.currentViewMode == .preview)
-                if wysiwygExperimentEnabled && workspace.currentViewMode == .wysiwyg {
-                    wysiwygPane
-                }
-            }
-            .layoutPriority(1)
+            documentPanes
+                .layoutPriority(1)
 
             if backlinksState.isVisible {
                 Divider()
@@ -427,132 +407,40 @@ struct MacDetailColumn: View {
         .animation(Theme.Motion.smooth, value: jumpToLineState.isVisible)
         .animation(Theme.Motion.smooth, value: backlinksState.isVisible)
         .animation(Theme.Motion.smooth, value: statusBarState.isVisible)
+        .animation(Theme.Motion.smooth, value: workspace.isSplit)
     }
 
-    private var editorPane: some View {
-        EditorView(
-            text: $workspace.currentFileText,
-            fontSize: CGFloat(fontSize),
-            fileURL: workspace.currentFileURL,
-            mode: workspace.currentViewMode,
-            positionSyncID: positionSyncID,
+    @ViewBuilder
+    private var documentPanes: some View {
+        if let layout = workspace.splitLayout {
+            if layout.axis == .horizontal {
+                HSplitView {
+                    pane(for: layout.leadingID)
+                    pane(for: layout.trailingID)
+                }
+            } else {
+                VSplitView {
+                    pane(for: layout.leadingID)
+                    pane(for: layout.trailingID)
+                }
+            }
+        } else if let id = workspace.activeDocumentID {
+            pane(for: id)
+        }
+    }
+
+    private func pane(for documentID: UUID) -> some View {
+        MacDocumentPane(
+            workspace: workspace,
+            documentID: documentID,
+            isFocused: documentID == workspace.activeDocumentID,
             findState: findState,
             outlineState: outlineState,
-            extraTopInset: 0,
-            showLineNumbers: showLineNumbers,
             jumpToLineState: jumpToLineState,
-            statusBarState: statusBarState,
-            needsTrafficLightClearance: false,
-            contentWidthEm: contentWidthEm
+            statusBarState: statusBarState
         )
+        .frame(minWidth: 180, minHeight: 120)
     }
-
-    private var wysiwygPane: some View {
-        // Re-evaluate whenever the vault index revision bumps so the wiki
-        // autocomplete sees newly created / renamed / deleted files without
-        // requiring a doc switch.
-        _ = workspace.vaultIndexRevision
-        let wikiTargets: [WYSIWYGWikiTarget] = {
-            var seen = Set<String>()
-            var out: [WYSIWYGWikiTarget] = []
-            for index in workspace.activeVaultIndexes {
-                for file in index.allFiles() {
-                    let key = file.path
-                    if seen.insert(key).inserted {
-                        out.append(WYSIWYGWikiTarget(title: file.filename, path: file.path))
-                    }
-                }
-            }
-            return out
-        }()
-        let tagTargets: [WYSIWYGTagTarget] = {
-            var bucket: [String: Int] = [:]
-            for index in workspace.activeVaultIndexes {
-                for entry in index.allTags() {
-                    bucket[entry.tag, default: 0] += entry.count
-                }
-            }
-            return bucket
-                .map { WYSIWYGTagTarget(name: $0.key, count: $0.value) }
-                .sorted { lhs, rhs in
-                    if lhs.count != rhs.count { return lhs.count > rhs.count }
-                    return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-                }
-        }()
-        return WYSIWYGView(
-            text: $workspace.currentFileText,
-            fontSize: CGFloat(fontSize),
-            fileURL: workspace.currentFileURL,
-            documentID: workspace.activeDocumentID,
-            documentEpoch: workspace.documentEpoch,
-            wikiTargets: wikiTargets,
-            tagTargets: tagTargets,
-            contentWidthEm: contentWidthEm,
-            findState: findState,
-            outlineState: outlineState,
-            onMarkdownLinkClicked: { href in
-                openMarkdownLink(href)
-            },
-            onWikiLinkClicked: { target, heading in
-                navigateToWikiLink(target: target, heading: heading, destinationMode: .wysiwyg)
-            },
-            onTagClicked: { tagName in
-                NotificationCenter.default.post(
-                    name: .init("ClearlyFilterByTag"),
-                    object: nil,
-                    userInfo: ["tag": tagName]
-                )
-            },
-            onFlushContent: { [workspace] text in
-                guard text != workspace.currentFileText else { return }
-                workspace.currentFileText = text
-            }
-        )
-    }
-
-    private var previewPane: some View {
-        let fileURL = workspace.currentFileURL
-        _ = workspace.vaultIndexRevision
-        let allWikiFileNames: Set<String> = {
-            var names = Set<String>()
-            for index in workspace.activeVaultIndexes {
-                for file in index.allFiles() {
-                    names.insert(file.filename.lowercased())
-                    names.insert(file.path.lowercased())
-                    names.insert((file.path as NSString).deletingPathExtension.lowercased())
-                }
-            }
-            return names
-        }()
-        return PreviewView(
-            markdown: workspace.currentFileText,
-            fontSize: CGFloat(fontSize),
-            fontFamily: previewFontFamily,
-            mode: workspace.currentViewMode,
-            positionSyncID: positionSyncID,
-            fileURL: fileURL,
-            findState: findState,
-            outlineState: outlineState,
-            onTaskToggle: { [workspace] line, checked in
-                toggleTask(at: line, checked: checked, workspace: workspace)
-            },
-            onWikiLinkClicked: { target, heading in
-                navigateToWikiLink(target: target, heading: heading, destinationMode: .preview)
-            },
-            onTagClicked: { tag in
-                NotificationCenter.default.post(
-                    name: .init("ClearlyFilterByTag"), object: nil, userInfo: ["tag": tag]
-                )
-            },
-            onJumpToSource: { line in
-                scheduleWikiNavigation(lineNumber: line, destinationMode: .edit)
-            },
-            wikiFileNames: allWikiFileNames,
-            contentWidthEm: contentWidthEm,
-            extraTopInset: 0
-        )
-    }
-
 
     // MARK: - Derivation
 
@@ -563,15 +451,6 @@ struct MacDetailColumn: View {
         }
         let base = doc.displayName
         return workspace.isDirty ? "\u{2022} \(base)" : base
-    }
-
-    private var contentWidthEm: CGFloat? {
-        switch contentWidth {
-        case "narrow": return 36
-        case "medium": return 48
-        case "wide":   return 60
-        default:       return nil
-        }
     }
 
     // MARK: - Helpers
@@ -605,27 +484,6 @@ struct MacDetailColumn: View {
             workspace.externalFileDidChange(newText)
         }
         fileWatcher.watch(url, currentText: workspace.currentFileText)
-    }
-
-    private func toggleTask(at line: Int, checked: Bool, workspace: WorkspaceManager) {
-        var lines = workspace.currentFileText.components(separatedBy: "\n")
-        let idx = line - 1
-        guard idx >= 0, idx < lines.count else { return }
-        if checked {
-            lines[idx] = lines[idx]
-                .replacingOccurrences(of: "- [ ]", with: "- [x]")
-                .replacingOccurrences(of: "* [ ]", with: "* [x]")
-                .replacingOccurrences(of: "+ [ ]", with: "+ [x]")
-        } else {
-            lines[idx] = lines[idx]
-                .replacingOccurrences(of: "- [x]", with: "- [ ]")
-                .replacingOccurrences(of: "- [X]", with: "- [ ]")
-                .replacingOccurrences(of: "* [x]", with: "* [ ]")
-                .replacingOccurrences(of: "* [X]", with: "* [ ]")
-                .replacingOccurrences(of: "+ [x]", with: "+ [ ]")
-                .replacingOccurrences(of: "+ [X]", with: "+ [ ]")
-        }
-        workspace.currentFileText = lines.joined(separator: "\n")
     }
 
     private func resolveWikiLink(_ target: String, in vaultRoot: URL?) -> URL? {
@@ -672,24 +530,6 @@ struct MacDetailColumn: View {
             }
         }
         return nil
-    }
-
-    private func openMarkdownLink(_ href: String) {
-        if let absoluteURL = URL(string: href), absoluteURL.scheme != nil {
-            NSWorkspace.shared.open(absoluteURL)
-            return
-        }
-
-        guard let currentFileURL = workspace.currentFileURL,
-              let resolvedURL = URL(string: href, relativeTo: currentFileURL)?.absoluteURL else {
-            return
-        }
-
-        if resolvedURL.isFileURL, workspace.openFile(at: resolvedURL) {
-            return
-        }
-
-        NSWorkspace.shared.open(resolvedURL)
     }
 
     private func navigateToWikiLink(target: String, heading: String?, destinationMode: ViewMode) {

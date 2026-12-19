@@ -545,6 +545,11 @@ struct WYSIWYGView: NSViewRepresentable {
         }
 
         @objc func flushEditorBuffer(_ notification: Notification) {
+            if let id = notification.userInfo?["documentID"] as? UUID,
+               let documentID = parent.documentID,
+               id != documentID {
+                return
+            }
             guard !isDismantled, isReady, let webView else { return }
 
             // Synchronous best-effort: deliver lastSyncedText so the snapshot
@@ -573,7 +578,7 @@ struct WYSIWYGView: NSViewRepresentable {
                 guard let self, !self.isDismantled else { return }
                 self.parent.text = markdown
                 if markDirty {
-                    WorkspaceManager.shared.contentDidChange()
+                    WorkspaceManager.shared.contentDidChange(documentID: self.parent.documentID)
                 }
             }
 

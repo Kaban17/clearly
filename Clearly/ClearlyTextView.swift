@@ -46,6 +46,8 @@ final class ClearlyTextView: PersistentTextCheckingTextView {
     /// or `nil` on cancel. Called synchronously from `paste(_:)` /
     /// `performDragOperation(_:)`, so the panel's modal run is fine.
     var onPasteRequiresSave: (() -> URL?)?
+    /// Clicking this editor focuses its split pane.
+    var onActivate: (() -> Void)?
 
     // MARK: - Wiki-Link Cmd+Click
 
@@ -54,6 +56,7 @@ final class ClearlyTextView: PersistentTextCheckingTextView {
     )
 
     override func mouseDown(with event: NSEvent) {
+        onActivate?()
         if WikiLinkCompletionManager.shared.isVisible {
             WikiLinkCompletionManager.shared.dismiss()
         }

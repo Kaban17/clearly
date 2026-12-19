@@ -122,6 +122,9 @@ struct MacFolderSidebar: View {
                         Button("Open in New Tab", systemImage: "plus.rectangle.on.rectangle") {
                             workspace.openFileInNewTab(at: url)
                         }
+                        Button("Open in Other Pane", systemImage: "rectangle.split.2x1") {
+                            workspace.openFileInOtherPane(at: url)
+                        }
                         Divider()
                         Button("Reveal in Finder", systemImage: "folder") {
                             NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -161,6 +164,9 @@ struct MacFolderSidebar: View {
                             }
                             Button("Open in New Tab", systemImage: "plus.rectangle.on.rectangle") {
                                 workspace.openFileInNewTab(at: url)
+                            }
+                            Button("Open in Other Pane", systemImage: "rectangle.split.2x1") {
+                                workspace.openFileInOtherPane(at: url)
                             }
                             Divider()
                             Button("Reveal in Finder", systemImage: "folder") {
@@ -511,6 +517,9 @@ struct MacFolderSidebar: View {
         }
         Button("Open in New Tab", systemImage: "plus.rectangle.on.rectangle") {
             workspace.openFileInNewTab(at: url)
+        }
+        Button("Open in Other Pane", systemImage: "rectangle.split.2x1") {
+            workspace.openFileInOtherPane(at: url)
         }
         let templates = workspace.templates(forFile: url)
         Menu("Insert Template") {
