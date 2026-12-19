@@ -12,6 +12,7 @@ struct ContentView: View {
     @StateObject private var primaryModel: DocumentPaneModel
     @StateObject private var secondaryModel: DocumentPaneModel
     @StateObject private var split = SplitController()
+    @ObservedObject private var folder = FolderSession.shared
 
     @State private var focusedPane: EditorPaneID = .primary
     @State private var primarySyncID: String = UUID().uuidString
@@ -41,15 +42,25 @@ struct ContentView: View {
     }
 
     var body: some View {
-        Group {
-            if let splitState = split.state {
-                splitStack(splitState)
-            } else {
-                primaryPane(showsHeader: false)
+        HStack(spacing: 0) {
+            if folder.isOpen {
+                FolderSidebar(
+                    session: folder,
+                    currentFileURL: fileURL,
+                    onOpen: openFolderFile
+                )
+                Divider()
+            }
+            Group {
+                if let splitState = split.state {
+                    splitStack(splitState)
+                } else {
+                    primaryPane(showsHeader: false)
+                }
             }
         }
         .frame(
-            minWidth: split.isActive ? 900 : 600,
+            minWidth: (split.isActive ? 900 : 600) + (folder.isOpen ? 220 : 0),
             minHeight: split.state?.axis == .vertical ? 520 : 360
         )
         .background(DocumentWindowSizer())
@@ -147,6 +158,7 @@ struct ContentView: View {
         panel.allowedContentTypes = [.daringFireballMarkdown, .plainText]
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
+        panel.directoryURL = folder.rootURL
         panel.message = "Choose a markdown file to open beside this one."
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
@@ -172,6 +184,14 @@ struct ContentView: View {
             focusedPane = .secondary
         } catch {
             presentAlert("Couldn't open \(url.lastPathComponent).")
+        }
+    }
+
+    private func openFolderFile(_ url: URL) {
+        if let window = split.hostWindow ?? NSApp.keyWindow {
+            DroppedFileOpener.open([url], droppedOn: window)
+        } else {
+            NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, _ in }
         }
     }
 

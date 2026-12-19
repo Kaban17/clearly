@@ -149,13 +149,17 @@ final class ClearlyAppDelegate: NSObject, NSApplicationDelegate {
             urls.append(url)
         }
         DiagnosticLog.log("odoc event: \(urls.count) urls")
-        guard urls.count > 1 else {
-            for url in urls {
-                NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, _ in }
-            }
+        let folders = urls.filter { DroppedFileOpener.isDirectory($0) }
+        let files = urls.filter { !DroppedFileOpener.isDirectory($0) }
+        if let folder = folders.first {
+            FolderOpener.open(folder)
+        }
+        if files.isEmpty { return }
+        if files.count == 1 {
+            NSDocumentController.shared.openDocument(withContentsOf: files[0], display: true) { _, _, _ in }
             return
         }
-        DroppedFileOpener.openBatch(urls)
+        DroppedFileOpener.openBatch(files)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -473,6 +477,12 @@ struct ClearlyApp: App {
                 CheckForUpdatesView(updater: updaterController.updater)
                 #endif
             }
+            CommandGroup(after: .newItem) {
+                Button("Open Folder…") {
+                    FolderOpener.present()
+                }
+                CloseFolderCommand()
+            }
             CommandGroup(replacing: .printItem) {
                 ExportPrintCommands()
             }
@@ -768,6 +778,17 @@ struct LineNumbersToggleCommand: View {
                 systemImage: "number"
             )
         }
+    }
+}
+
+struct CloseFolderCommand: View {
+    @ObservedObject var folder = FolderSession.shared
+
+    var body: some View {
+        Button("Close Folder") {
+            folder.close()
+        }
+        .disabled(!folder.isOpen)
     }
 }
 

@@ -5,6 +5,7 @@ import ClearlyCore
 /// Opens markdown files dragged onto a document window (or handed to the app
 /// by Finder in a batch) as native window tabs instead of scattered
 /// standalone windows.
+@MainActor
 enum DroppedFileOpener {
 
     /// File URLs on the pasteboard, but only when every dragged file is one
@@ -24,10 +25,39 @@ enum DroppedFileOpener {
         return type.conforms(to: .daringFireballMarkdown) || type.conforms(to: .plainText)
     }
 
+    static func isDirectory(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+    }
+
+    /// A single dragged folder, for "Open Folder" via drop.
+    static func folderURL(from pasteboard: NSPasteboard) -> URL? {
+        guard let urls = pasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL], urls.count == 1, let url = urls.first, isDirectory(url) else {
+            return nil
+        }
+        return url
+    }
+
     /// Open `urls` as tabs attached to the drop-target `window`. A single
     /// file dropped on an untitled, unedited document replaces it — the
     /// "empty tab" becomes the dropped document. Multiple files leave the
     /// empty tab alone and just add tabs.
+    static func canHandleDrop(from pasteboard: NSPasteboard) -> Bool {
+        folderURL(from: pasteboard) != nil || markdownFileURLs(from: pasteboard) != nil
+    }
+
+    static func handleDrop(from pasteboard: NSPasteboard, onto window: NSWindow) -> Bool {
+        if let folder = folderURL(from: pasteboard) {
+            FolderOpener.open(folder)
+            return true
+        }
+        guard let urls = markdownFileURLs(from: pasteboard) else { return false }
+        open(urls, droppedOn: window)
+        return true
+    }
+
     static func open(_ urls: [URL], droppedOn window: NSWindow) {
         let targetDoc = document(for: window)
         let replaceableDoc: NSDocument? = {
