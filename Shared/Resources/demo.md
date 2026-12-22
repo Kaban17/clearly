@@ -258,8 +258,8 @@ $$
 ```mermaid
 flowchart LR
     A[Write Markdown] --> B{Mode?}
-    B -->|⌘1| C[Editor]
-    B -->|⌘2| D[Preview]
+    B -->|Ctrl+1| C[Editor]
+    B -->|Ctrl+2| D[Preview]
     C --> E[Syntax Highlighting]
     D --> F[Live HTML]
     E --> G[Save .md]
@@ -275,7 +275,7 @@ sequenceDiagram
     participant R as Renderer
     U->>E: Types markdown
     E->>E: Highlight syntax
-    U->>R: ⌘2 (Preview)
+    U->>R: Ctrl+2 (Preview)
     R->>R: cmark-gfm → HTML
     R-->>U: Rendered preview
 ```

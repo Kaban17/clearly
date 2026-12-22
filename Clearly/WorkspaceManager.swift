@@ -89,7 +89,7 @@ final class WorkspaceManager {
     }
 
     /// UserDefaults key for the user's last-used view mode (issue #318).
-    /// Written only at explicit user-intent sites (Picker, ⌘1/⌘2, View menu);
+    /// Written only at explicit user-intent sites (Picker, ⌃1/⌃2, View menu);
     /// never from internal coercions or per-tab restore.
     static let viewModePreferenceKey = "defaultViewMode"
 
@@ -581,6 +581,18 @@ final class WorkspaceManager {
 
         removeDocument(id)
         return true
+    }
+
+    /// Activate the tab at a 1-based left-to-right position (⌘1…⌘9).
+    /// Uses `switchToDocument`, the same path as clicking that tab, so a
+    /// split focuses a pane already on screen or replaces the focused slot.
+    /// No-op when that position has no tab.
+    @discardableResult
+    func selectTab(atVisiblePosition position: Int) -> Bool {
+        guard let index = VisibleTabSelection.index(visiblePosition: position, tabCount: openDocuments.count) else {
+            return false
+        }
+        return switchToDocument(openDocuments[index].id)
     }
 
     func selectNextTab() {

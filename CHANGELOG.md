@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.15.1] - 2026-12-22
+- Select open tabs from left to right with ⌘1 through ⌘9
+- Switch to Editor with ⌃1 and Preview with ⌃2
+
 ## [2.15.0] - 2026-12-19
 - Split two notes into independent panes, side by side (⌘\) or stacked (⇧⌘\)
 - Cmd-click a sidebar note to open it in the other pane

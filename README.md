@@ -97,7 +97,7 @@ xcodebuild -scheme Clearly -configuration Debug build
 
 ```
 Clearly/
-├── ClearlyApp.swift                # @main — DocumentGroup + menu commands (⌘1/⌘2)
+├── ClearlyApp.swift                # @main — DocumentGroup + menu commands (⌃1/⌃2, ⌘1–⌘9 tabs)
 ├── MarkdownDocument.swift          # FileDocument conformance for .md files
 ├── ContentView.swift               # Mode picker, Editor ↔ Preview switching
 ├── EditorView.swift                # NSViewRepresentable wrapping NSTextView
@@ -208,7 +208,7 @@ Manual:
 
 1. Build and run (⌘R)
 2. Open a `.md` file — verify syntax highlighting
-3. Switch to preview (⌘2) — verify rendered output
+3. Switch to preview (⌃2) — verify rendered output
 4. Test wiki-links, backlinks, search, tags
 5. QuickLook: select a `.md` in Finder, press Space
 6. Check both light and dark mode

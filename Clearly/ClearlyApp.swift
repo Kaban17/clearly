@@ -58,6 +58,8 @@ final class ClearlyAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
 
     private let toolbarMenuItemTag = 7287
     private let statusBarMenuItemTag = 7288
+    /// View → Select Tab items use tags 7401…7409 for positions 1…9.
+    private let tabMenuItemTagBase = 7400
     private let insertTemplateMenuItemTag = 7289
 
     private var isToolbarHidden: Bool {
@@ -201,7 +203,8 @@ final class ClearlyAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             return nil
         }
 
-        // Cmd+L toggles sidebar, Cmd+Shift+L jumps to line, Cmd+1/2 switches mode
+        // Cmd+L toggles sidebar, Cmd+Shift+L jumps to line.
+        // Cmd+1…9 select tabs. Ctrl+1/2 switch mode (Cmd+3 is a tab, not a mode).
         sidebarToggleMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             guard event.type == .keyDown else { return event }
@@ -216,11 +219,21 @@ final class ClearlyAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
                 NotificationCenter.default.post(name: .init("ClearlyJumpToLine"), object: nil)
                 return nil
             }
-            if chars == "1" && mods == [.command] {
+            // Digit shortcuts belong to the key document window. Settings,
+            // scratchpads, the quick switcher, sheets, and modal alerts
+            // (including the save prompt) keep the event.
+            if mods == [.command], let position = Int(chars), (1...9).contains(position), chars.count == 1 {
+                guard self.canApplyDocumentTabShortcuts(in: event.window) else { return event }
+                WorkspaceManager.shared.selectTab(atVisiblePosition: position)
+                return nil
+            }
+            if chars == "1" && mods == [.control] {
+                guard self.canApplyDocumentTabShortcuts(in: event.window) else { return event }
                 self.applyRequestedViewMode(.edit)
                 return nil
             }
-            if chars == "2" && mods == [.command] {
+            if chars == "2" && mods == [.control] {
+                guard self.canApplyDocumentTabShortcuts(in: event.window) else { return event }
                 self.applyRequestedViewMode(.preview)
                 return nil
             }
@@ -608,12 +621,29 @@ final class ClearlyAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         statusBarItem.tag = statusBarMenuItemTag
 
         let editorItem = NSMenuItem(title: "Editor", action: #selector(switchToEditorAction(_:)), keyEquivalent: "1")
-        editorItem.keyEquivalentModifierMask = [.command]
+        editorItem.keyEquivalentModifierMask = [.control]
         editorItem.target = self
 
         let previewItem = NSMenuItem(title: "Preview", action: #selector(switchToPreviewAction(_:)), keyEquivalent: "2")
-        previewItem.keyEquivalentModifierMask = [.command]
+        previewItem.keyEquivalentModifierMask = [.control]
         previewItem.target = self
+
+        let tabMenu = NSMenu(title: "Select Tab")
+        // autoenablesItems stays on. validateMenuItem is the live enablement
+        // source; writing isEnabled here would be overwritten on display.
+        for position in 1...9 {
+            let item = NSMenuItem(
+                title: "Tab \(position)",
+                action: #selector(selectTabAction(_:)),
+                keyEquivalent: "\(position)"
+            )
+            item.keyEquivalentModifierMask = [.command]
+            item.target = self
+            item.tag = tabMenuItemTagBase + position
+            tabMenu.addItem(item)
+        }
+        let selectTabItem = NSMenuItem(title: "Select Tab", action: nil, keyEquivalent: "")
+        selectTabItem.submenu = tabMenu
 
         // Insert after Toggle Sidebar (0), Hide Toolbar (1), separator (2)
         var insertIndex = 3
@@ -624,6 +654,7 @@ final class ClearlyAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         viewMenu.insertItem(.separator(), at: insertIndex); insertIndex += 1
         viewMenu.insertItem(editorItem, at: insertIndex); insertIndex += 1
         viewMenu.insertItem(previewItem, at: insertIndex); insertIndex += 1
+        viewMenu.insertItem(selectTabItem, at: insertIndex); insertIndex += 1
 
         // Preview Font submenu
         viewMenu.insertItem(.separator(), at: insertIndex); insertIndex += 1
@@ -639,11 +670,19 @@ final class ClearlyAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         viewMenu.insertItem(fontMenuItem, at: insertIndex)
     }
 
+    @objc private func selectTabAction(_ sender: NSMenuItem) {
+        guard canApplyDocumentTabShortcuts(in: NSApp.keyWindow) else { return }
+        let position = sender.tag - tabMenuItemTagBase
+        WorkspaceManager.shared.selectTab(atVisiblePosition: position)
+    }
+
     @objc private func switchToEditorAction(_ sender: Any?) {
+        guard canApplyDocumentTabShortcuts(in: NSApp.keyWindow) else { return }
         applyRequestedViewMode(.edit)
     }
 
     @objc private func switchToPreviewAction(_ sender: Any?) {
+        guard canApplyDocumentTabShortcuts(in: NSApp.keyWindow) else { return }
         applyRequestedViewMode(.preview)
     }
 
@@ -866,6 +905,18 @@ final class ClearlyAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         if menuItem.action == #selector(insertTemplateMenuAction(_:)) {
             return WorkspaceManager.shared.currentFileURL != nil
         }
+        if menuItem.action == #selector(selectTabAction(_:)) {
+            guard canApplyDocumentTabShortcuts(in: NSApp.keyWindow) else { return false }
+            let position = menuItem.tag - tabMenuItemTagBase
+            return VisibleTabSelection.index(
+                visiblePosition: position,
+                tabCount: WorkspaceManager.shared.openDocuments.count
+            ) != nil
+        }
+        if menuItem.action == #selector(switchToEditorAction(_:))
+            || menuItem.action == #selector(switchToPreviewAction(_:)) {
+            return canApplyDocumentTabShortcuts(in: NSApp.keyWindow)
+        }
         return true
     }
 
@@ -995,6 +1046,22 @@ final class ClearlyAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         guard WindowRouter.isUserFacingDocumentWindow(window) else { return false }
 
         return true
+    }
+
+    /// ⌘1…⌘9 and ⌃1/⌃2 apply only while a user-facing document window is key.
+    /// `WindowRouter` already rejects panels, floating utility windows (scratchpad,
+    /// quick switcher), and sheets. Settings still matches that heuristic, so the
+    /// tracked Settings window is excluded here. An attached sheet or app-modal
+    /// session (the save prompt’s `runModal`, which re-enters this monitor) does too.
+    private func canApplyDocumentTabShortcuts(in window: NSWindow?) -> Bool {
+        if NSApp.modalWindow != nil { return false }
+        guard let window else { return false }
+        // A non-activating utility panel can be key while the event still
+        // names the document window behind it. Require they be the same window.
+        if let keyWindow = NSApp.keyWindow, keyWindow !== window { return false }
+        if window.isSheet || window.attachedSheet != nil { return false }
+        if window === trackedSettingsWindow { return false }
+        return WindowRouter.isUserFacingDocumentWindow(window)
     }
 }
 
@@ -1346,15 +1413,15 @@ struct ViewModeCommands: View {
         Button("Editor") {
             mode?.wrappedValue = .edit
         }
-        .keyboardShortcut("1", modifiers: .command)
+        .keyboardShortcut("1", modifiers: .control)
 
         // The editable-preview experiment swaps which mode the Preview
         // shortcut targets. Same label, same keystroke — the toggle is
-        // the only thing that changes which mode mounts.
+        // the only thing that changes which mode mounts. ⌘1…⌘9 are tabs.
         Button("Preview") {
             mode?.wrappedValue = wysiwygExperimentEnabled ? .wysiwyg : .preview
         }
-        .keyboardShortcut("2", modifiers: .command)
+        .keyboardShortcut("2", modifiers: .control)
     }
 }
 

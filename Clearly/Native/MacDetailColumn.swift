@@ -42,7 +42,7 @@ struct MacDetailToolbar: ToolbarContent {
                 Image(systemName: "eye").tag(wysiwygExperimentEnabled ? ViewMode.wysiwyg : ViewMode.preview)
             }
             .pickerStyle(.segmented)
-            .help("Editor / Preview (⌘1 / ⌘2)")
+            .help("Editor / Preview (⌃1 / ⌃2)")
         }
 
         // Trailing: everything else, clustered on the far right.

@@ -37,3 +37,12 @@ public struct OpenDocument: Identifiable {
         return "Untitled"
     }
 }
+
+/// ⌘1…⌘9 address the tab strip from left to right. A position with no open
+/// tab is not a selection — the shortcut must not create or wrap.
+public enum VisibleTabSelection {
+    public static func index(visiblePosition: Int, tabCount: Int) -> Int? {
+        guard (1...9).contains(visiblePosition), visiblePosition <= tabCount else { return nil }
+        return visiblePosition - 1
+    }
+}

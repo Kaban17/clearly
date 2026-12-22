@@ -26,8 +26,9 @@ Add `#tags` anywhere in your text. They work in the editor, in preview, and Clea
 
 | Shortcut | Action |
 |----------|--------|
-| `Cmd+1` | Editor mode |
-| `Cmd+2` | Preview mode |
+| `Cmd+1` … `Cmd+9` | Select the tab in that position, left to right |
+| `Ctrl+1` | Editor mode |
+| `Ctrl+2` | Preview mode |
 | `Cmd+P` | Quick Switcher |
 | `Cmd+L` | Toggle sidebar |
 | `Cmd+Shift+O` | Document outline |
