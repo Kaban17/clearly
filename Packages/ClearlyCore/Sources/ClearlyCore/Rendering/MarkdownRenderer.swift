@@ -139,7 +139,7 @@ public enum MarkdownRenderer {
     /// Convert $...$ and $$...$$ in rendered HTML to KaTeX-compatible spans/divs.
     /// Only transforms text nodes outside protected <code>/<pre> regions.
     private static func processMath(_ html: String) -> String {
-        let (protectedHTML, protectedSegments) = protectCodeRegions(in: html)
+        let (protectedHTML, protectedSegments) = protectCodeAndMathRegions(in: html)
         guard let tagRegex = try? NSRegularExpression(pattern: #"<[^>]+>"#) else {
             return restoreProtectedSegments(in: processMathText(protectedHTML), segments: protectedSegments)
         }
@@ -188,17 +188,19 @@ public enum MarkdownRenderer {
         return result
     }
 
-    private static func protectCodeRegions(in html: String) -> (html: String, segments: [String]) {
-        guard let codeRegex = try? NSRegularExpression(
-            pattern: #"<(pre|code)\b[^>]*>[\s\S]*?<\/\1>"#,
-            options: [.caseInsensitive]
+    // KaTeX reads the original formula as text. Keep Markdown extensions
+    // such as ^superscript^ from consuming its operators.
+    private static func protectCodeAndMathRegions(in html: String) -> (html: String, segments: [String]) {
+        guard let regionRegex = try? NSRegularExpression(
+            pattern: #"<(pre|code)\b[^>]*>.*?</\1>|<span class="math-inline">.*?</span>|<div class="math-block">.*?</div>"#,
+            options: [.caseInsensitive, .dotMatchesLineSeparators]
         ) else {
             return (html, [])
         }
 
         var protectedHTML = html
         var segments: [String] = []
-        let matches = codeRegex.matches(in: html, range: NSRange(html.startIndex..., in: html)).reversed()
+        let matches = regionRegex.matches(in: html, range: NSRange(html.startIndex..., in: html)).reversed()
 
         for match in matches {
             guard let range = Range(match.range, in: protectedHTML) else { continue }
@@ -440,7 +442,7 @@ public enum MarkdownRenderer {
     // MARK: - Highlight/Mark ==text==
 
     private static func processHighlightMarks(_ html: String) -> String {
-        let (protectedHTML, segments) = protectCodeRegions(in: html)
+        let (protectedHTML, segments) = protectCodeAndMathRegions(in: html)
         guard let regex = try? NSRegularExpression(pattern: #"==([^=\n]+?)=="#) else {
             return restoreProtectedSegments(in: protectedHTML, segments: segments)
         }
@@ -456,7 +458,7 @@ public enum MarkdownRenderer {
     // MARK: - Superscript/Subscript
 
     private static func processSuperSub(_ html: String) -> String {
-        let (protectedHTML, segments) = protectCodeRegions(in: html)
+        let (protectedHTML, segments) = protectCodeAndMathRegions(in: html)
         var result = protectedHTML
         // Superscript: ^text^ (not ^^)
         if let supRegex = try? NSRegularExpression(pattern: #"(?<!\^)\^(?!\^)([^\^\s\n]+?)(?<!\^)\^(?!\^)"#) {
@@ -482,7 +484,7 @@ public enum MarkdownRenderer {
     // MARK: - Emoji Shortcodes
 
     private static func processEmoji(_ html: String) -> String {
-        let (protectedHTML, segments) = protectCodeRegions(in: html)
+        let (protectedHTML, segments) = protectCodeAndMathRegions(in: html)
         guard let tagRegex = try? NSRegularExpression(pattern: #"<[^>]+>"#),
               let emojiRegex = try? NSRegularExpression(pattern: #":([a-z0-9_+-]+):"#) else {
             return restoreProtectedSegments(in: protectedHTML, segments: segments)

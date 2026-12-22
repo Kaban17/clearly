@@ -85,6 +85,18 @@ final class MarkdownMathTests: XCTestCase {
         XCTAssertTrue(html.contains(#"<div class="math-block">"#), html)
     }
 
+    func testDisplayMathPreservesExponentsForKaTeX() {
+        for formula in ["x^2", "x^2+y^2", "x^2*y^3", "\nx^{2}+y^{3}\n"] {
+            let html = MarkdownRenderer.renderHTML("$$\(formula)$$")
+            XCTAssertTrue(html.contains(#"<div class="math-block">\#(formula)</div>"#), html)
+        }
+    }
+
+    func testInlineMathPreservesExponentsAlongsideMarkdownSuperscripts() {
+        let html = MarkdownRenderer.renderHTML("a^b^ $x^2+y^2$ c^d^")
+        XCTAssertTrue(html.contains(#"a<sup>b</sup> <span class="math-inline">x^2+y^2</span> c<sup>d</sup>"#), html)
+    }
+
     func testDollarsInsideInlineCodeStayLiteral() {
         let html = MarkdownRenderer.renderHTML("`I paid $5 and $10.`")
         XCTAssertFalse(html.contains("math-inline"), html)

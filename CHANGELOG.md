@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+## [2.15.2] - 2026-12-22
+- Fix missing exponents in inline and display math such as `x^2+y^2`
+
 ## [2.15.1] - 2026-12-22
 - Select open tabs from left to right with ⌘1 through ⌘9
 - Switch to Editor with ⌃1 and Preview with ⌃2
